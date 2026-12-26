@@ -350,6 +350,7 @@ The handset image and handset tests need the factory files and run locally. The 
 Made by others with VioletOS, and not run by the VioletOS project. To add yours, open a pull request with a line here.
 
 - [VioletOS.dev](https://violetos.dev) by [@its_xlab](https://x.com/its_xlab): VioletOS in a web browser, with nothing to install. [TinyARM](https://trylle.com/xlab/tinyarm), an AArch64 emulator in WebAssembly, boots the QEMU image, and terminal panes beside the phone run a shell on it ([source](https://github.com/xlab/violetOS-dev)).
+- [Indigo](https://github.com/Sami-Gor/indigo): an end-to-end-encrypted Matrix client split across `indigo-core` (no `Cap::Net`) and `indigo-net` (`caps: net`) over IPC with a minimal `indigo-ui` framebuffer view (fixture-driven, emulator-verified). QEMU AArch64 verified; Stage 3 device execution, full 3C/3D handset checks, and the Fogona / Moto G Pure handset gates remain open.
 
 ## Design documents
 
