@@ -9,12 +9,12 @@ and Update routes continue to support older releases without published digests
 and Python source fallback.
 
 Last Store install records the repository, release tag (or source fallback), source
-commit when available, artifact length and digest. The Store marks the receipt pending
-before it commits an installation, then stores and reopens the new receipt. If the
-receipt cannot be committed, the Store reports that source details are unavailable.
-Canceling confirmation or rejecting an invalid download before commit keeps the previous
-receipt. After a possibly mutating request, the receipt remains unavailable if the
-Store cannot verify completion. The receipt is local and belongs
+commit when available, artifact length and digest. Before asking Runtime to commit,
+the Store saves the previous receipt inside a pending record. The Store writes and
+reopens the new receipt on success. It restores the previous receipt when Runtime
+reports a denied or canceled migration, or rejects a release that does not advance
+the installed version. If the outcome is uncertain or the new receipt cannot be
+committed, source details remain unavailable. The receipt is local and belongs
 to the Store; if something else installs the same package, the record is still only
 the last installation performed by Store. The Store makes a GitHub release and
 source association visible. This is integrity and provenance metadata from the
@@ -49,3 +49,29 @@ consent, VBDL chunk transaction and installation service remain responsible for
 installation. Updates made by another installer require the same safeguards there;
 this descriptor does not implement executable-bound key migration. Removing an
 app through Store removes its app data.
+
+## Credential-bound updates
+
+With the corresponding credential migration runtime and Storage service,
+publish a protected native VBDL release with an install policy such as
+
+```json
+{
+  "schema": 1,
+  "package": "example",
+  "update_policy": "credential-migration",
+  "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "credential_slots": ["account", "messages"]
+}
+```
+
+A first protected installation records the verified publisher, repository,
+release, version, source commit and executable identity in the system installer.
+Later releases must retain the publisher, repository and declared credential
+slots, use a strictly increasing numeric version, and obtain genuine on-device
+approval before replacing the installed executable. The updated app migrates each
+declared key wrapper through the SDK and acknowledges the migration only after
+durable storage. A protected release cannot overwrite an existing installation
+that lacks verified original publisher provenance. Users of an older installation
+must retain that version or use a separately authenticated recovery or relinking
+flow before adopting a protected first installation.
