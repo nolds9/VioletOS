@@ -51,6 +51,7 @@ pub trait Legacy {
 }
 
 const KEY: usize = 24;
+const DIRTY: usize = 32;
 /// Owners that hold something at one time (one fewer than VioletFS has
 /// quota rows for: the system takes one).
 pub const OWNERS: usize = 120;
@@ -159,8 +160,6 @@ struct Open {
     nonce: u32,
     /// Who is charged for the file (0: the system).
     owner: u32,
-    /// The transaction of its last change (`Vfs::txn` then).
-    last: u64,
     read: bool,
     write: bool,
     /// Its name is gone: the inode is kept in /.vfs/open until the last
@@ -168,7 +167,7 @@ struct Open {
     parked: bool,
 }
 impl Open {
-    const FREE: Open = Open { ino: 0, generation: 0, nonce: 0, owner: 0, last: 0, read: false, write: false, parked: false };
+    const FREE: Open = Open { ino: 0, generation: 0, nonce: 0, owner: 0, read: false, write: false, parked: false };
 }
 
 pub struct Vfs<D: BlockDev> {
@@ -212,6 +211,9 @@ pub struct Vfs<D: BlockDev> {
     /// mount, plus one), and whether anything changed in it.
     txn: u64,
     changed: bool,
+    dirty: [u32; DIRTY],
+    dirty_len: u8,
+    dirty_all: bool,
 }
 
 macro_rules! fs {
@@ -251,6 +253,9 @@ impl<D: BlockDev + Clone> Vfs<D> {
             nonce: 0,
             txn: 0, // (1 from each mount: `setup`. The server starts as zeros.)
             changed: false,
+            dirty: [0; DIRTY],
+            dirty_len: 0,
+            dirty_all: false,
         }
     }
     pub fn ready(&self) -> bool {
@@ -419,7 +424,7 @@ impl<D: BlockDev + Clone> Vfs<D> {
             }
             // No handle outlives a mount, so no file without a name does.
             self.opens = [Open::FREE; HANDLES];
-            (self.txn, self.changed) = (1, false);
+            (self.txn, self.changed, self.dirty_len, self.dirty_all) = (1, false, 0, false);
             self.open_dir = self.own(self.sys, b"open", S_DIR | 0o700)?;
             while let Some(e) = fs!(self.readdir(self.open_dir, 0, &mut self.name)) {
                 let owner = fs!(self.stat(e.ino)).owner;
@@ -583,7 +588,24 @@ impl<D: BlockDev + Clone> Vfs<D> {
         fs!(self.commit());
         self.txn += 1;
         self.changed = false;
+        self.dirty_len = 0;
+        self.dirty_all = false;
         Ok(())
+    }
+    fn touch(&mut self, ino: u32) {
+        if self.is_dirty(ino) {
+            return;
+        }
+        let n = self.dirty_len as usize;
+        if n < self.dirty.len() {
+            self.dirty[n] = ino;
+            self.dirty_len += 1;
+        } else {
+            self.dirty_all = true;
+        }
+    }
+    fn is_dirty(&self, ino: u32) -> bool {
+        self.dirty_all || self.dirty[..self.dirty_len as usize].contains(&ino)
     }
 
     // ---- open files ----
@@ -676,18 +698,17 @@ impl<D: BlockDev + Clone> Vfs<D> {
         if owner != 0 && self.opens.iter().filter(|h| h.nonce != 0 && h.owner == owner).count() >= HANDLES_EACH {
             return Err(EMFILE);
         }
-        let mut last = 0;
         if ino == 0 {
             self.limit(owner)?;
             ino = fs!(self.create(parent, name, S_FILE | (r.mode as u16 & 0o7777), owner));
-            last = self.txn;
+            self.touch(ino);
         } else if r.flags & TRUNC != 0 {
             fs!(self.truncate(ino, 0));
-            last = self.txn;
+            self.touch(ino);
         }
         let n = fs!(self.stat(ino));
         self.nonce = self.nonce.wrapping_add(1).max(1);
-        self.opens[at] = Open { ino, generation: n.generation, nonce: self.nonce, owner, last, read: r.flags & WANT_READ != 0, write: r.flags & WANT_WRITE != 0, parked: false };
+        self.opens[at] = Open { ino, generation: n.generation, nonce: self.nonce, owner, read: r.flags & WANT_READ != 0, write: r.flags & WANT_WRITE != 0, parked: false };
         Self::put_stat(win, ino, &n);
         Ok(((self.nonce as u64) << 32 | at as u64, 32, false))
     }
@@ -731,7 +752,7 @@ impl<D: BlockDev + Clone> Vfs<D> {
                 self.room(n.owner, bytes.len())?;
                 let start = if r.flags & APPEND != 0 { n.size } else { r.offset };
                 let count = self.write_all(h.ino, start, bytes, true)? as u64;
-                self.opens[at].last = self.txn;
+                self.touch(h.ino);
                 let end = start + count;
                 put64(win, REPLY, end);
                 put64(win, REPLY + 8, if count == 0 { n.size } else { n.size.max(end) });
@@ -745,11 +766,11 @@ impl<D: BlockDev + Clone> Vfs<D> {
                     self.limit(n.owner)?;
                 }
                 fs!(self.truncate(h.ino, r.offset));
-                self.opens[at].last = self.txn;
+                self.touch(h.ino);
                 Ok((0, 0, false))
             }
             FSYNC => {
-                if h.last == self.txn {
+                if self.is_dirty(h.ino) {
                     self.sync()?;
                 }
                 Ok((self.txn.saturating_sub(1), 0, false))
@@ -1069,6 +1090,7 @@ impl<D: BlockDev + Clone> Vfs<D> {
                 self.room(owner, bytes.len())?;
                 let at = if r.flags & APPEND != 0 { size } else { r.offset };
                 let count = self.write_all(ino, at, bytes, true)? as u64;
+                self.touch(ino);
                 if r.flags & WRITE_RESULT == 0 {
                     return done(count);
                 }
@@ -1083,6 +1105,7 @@ impl<D: BlockDev + Clone> Vfs<D> {
                     return Err(EACCES);
                 }
                 fs!(self.truncate(ino, r.offset));
+                self.touch(ino);
                 done(0)
             }
             RENAME => {
@@ -1124,6 +1147,7 @@ impl<D: BlockDev + Clone> Vfs<D> {
                 }
                 let (_, ino, _) = self.find(path)?;
                 fs!(self.chmod(ino, r.mode as u16 & 0o7777));
+                self.touch(ino);
                 done(0)
             }
             QUOTA => {

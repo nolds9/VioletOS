@@ -1003,6 +1003,35 @@ fn fsync_of_a_handle_commits_what_storage_knows_is_not_committed() {
 }
 
 #[test]
+fn fsync_of_a_handle_commits_writes_from_other_handles_and_paths() {
+    let dev = disk(512);
+    let mut c = Client::open(&dev).unwrap();
+    let h1 = c.hopen("notes", "notes.log", RW | CREATE).unwrap();
+    let h2 = c.hopen("notes", "notes.log", WANT_READ).unwrap();
+    let n = c.hsync(h1).unwrap();
+
+    assert_eq!(c.hwrite(h1, 0, 0, b"via-h1"), Ok(6));
+    assert_eq!(c.hsync(h2), Ok(n + 1));
+
+    assert_eq!(c.call(WRITE, APPEND, 0, 0, "notes.log", "", "notes", b"+path").unwrap().0, 5);
+    assert_eq!(c.hsync(h2), Ok(n + 2));
+
+    assert_eq!(c.hwrite(h1, 0, APPEND, b"+closed"), Ok(7));
+    assert_eq!(c.hclose(h1), Ok(()));
+    let h3 = c.hopen("notes", "notes.log", WANT_READ).unwrap();
+    assert_eq!(c.hsync(h3), Ok(n + 3));
+    assert_eq!(c.hsync(h3), Ok(n + 3));
+    c.put("notes.other", b"x").unwrap();
+    assert_eq!(c.hsync(h2), Ok(n + 3));
+
+    let durable = dev.image();
+    drop(c);
+    let cut = TestDisk::from_image(durable);
+    let mut c = Client::open(&cut).unwrap();
+    assert_eq!(c.call(READ, 0, 0, 64, "notes.log", "", "", b"").unwrap().1, b"via-h1+path+closed");
+}
+
+#[test]
 fn a_cut_with_files_open_and_unnamed_leaves_none_of_them() {
     let dev = disk(512);
     let mut c = Client::open(&dev).unwrap();
