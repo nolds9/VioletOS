@@ -170,3 +170,36 @@ fn a_closed_apps_memory_and_sockets_come_back() {
     assert_eq!(w.rt.pool.available(), before, "every page is back in the pool");
     assert_eq!(w.rt.slots.held(pid), 0);
 }
+
+#[test]
+fn memory_report_names_owning_app_and_restricts_non_system_callers() {
+    let mut w = World::boot(Image::new().app("settings", "caps: system\n").app("cache", ""));
+    // A multi-process bundle (like Ladybird) whose helper binary has a distinct
+    // program name keeps the owning app name on every process entry.
+    w.install_bundle(
+        "ladybird",
+        "",
+        "Ladybird",
+        &[("Ladybird", program("ladybird-main")), ("WebContent", program("ladybird-web"))],
+    );
+    let browser = w.open_app("ladybird");
+    let web = w.start("/apps/ladybird/WebContent", Some(browser)).expect("helper starts");
+    let cache = w.open_app("cache");
+    allocate(&mut w, cache, 32).expect("cache resident");
+    w.rt.close_for_memory(cache);
+
+    let settings = w.open_app("settings");
+    let full = w.app(settings).sys("memory");
+    assert!(full.contains("free=") && full.contains("apps_pool="), "{full}");
+    assert!(full.split_whitespace().any(|t| t.starts_with("ladybird=") && t.ends_with(",ladybird)")), "main browser entry with owner: {full}");
+    assert!(full.split_whitespace().any(|t| t.starts_with("WebContent=") && t.ends_with(",ladybird)")), "helper keeps owning app: {full}");
+    assert!(full.split_whitespace().any(|t| t.starts_with("settings=") && t.ends_with(",fg,settings)")), "foreground settings entry: {full}");
+    assert!(full.contains("pressure=") && full.contains("closed=1") && full.contains("last=cache:low_memory:"), "system caller sees closings: {full}");
+
+    // A non-system app sees only its own entry (with its owner) and pressure,
+    // never other running apps or closing history.
+    let own = w.app(web).sys("memory");
+    assert!(own.split_whitespace().any(|t| t.starts_with("WebContent=") && t.ends_with(",ladybird)")), "{own}");
+    assert!(!own.contains("settings=") && !own.contains("ladybird=") && !own.contains("home="), "other apps hidden: {own}");
+    assert!(own.contains("pressure=") && !own.contains("closed=") && !own.contains("last="), "closings hidden: {own}");
+}

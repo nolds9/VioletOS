@@ -206,4 +206,31 @@ impl Runtime {
     fn system_caller(&self, c: usize) -> bool {
         self.subject(c).role & super::shield::ROLE_CORE != 0
     }
+
+    /// mod.rs `lifecycle_report`: pool stats, each process's entry via the
+    /// shipped `lifecycle::write_proc` (including its owning app), then
+    /// pressure and closings. `only`: a non-system caller sees only its own
+    /// process entry and the pressure.
+    pub fn lifecycle_report(&self, only: Option<usize>) -> String {
+        let page_kib = crate::kernel::sys::PAGE >> 10;
+        let running = self.apps.iter().flatten().count();
+        let mut out = alloc::format!(
+            "free={} total={} apps_pool={} heap_free=0 heap=0 pm_heap_free=0 apps={}/{} refused=0",
+            self.pool.available() * page_kib,
+            self.pool.total * page_kib,
+            self.pool.total * page_kib,
+            running,
+            self.app_limit(),
+        );
+        for (i, a) in self.apps.iter().enumerate() {
+            let Some(a) = a.as_ref().filter(|_| only.map_or(true, |o| o == i)) else { continue };
+            let (pages, tables) = a.space.usage();
+            lifecycle::write_proc(&mut out, &a.name, pages * page_kib, 0, tables, a.life.state, &a.owner);
+        }
+        match only {
+            None => self.life.report(&mut out),
+            Some(_) => out += [" pressure=normal", " pressure=low", " pressure=critical"][self.life.pressure as usize],
+        }
+        out
+    }
 }

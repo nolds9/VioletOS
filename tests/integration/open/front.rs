@@ -813,6 +813,11 @@ impl Runtime {
                 let replaced = self.fs.from_layer(&path);
                 super::update::command(&path, replaced, &mut self.fs, words)
             }
+            "memory" => {
+                let mut out = self.lifecycle_report((!self.holds(i, Cap::System)).then_some(i));
+                out.push('\n');
+                out
+            }
             // A command the policy and the trusted UI let through and that
             // this stand-in does not carry out.
             _ => String::from("ok\n"),

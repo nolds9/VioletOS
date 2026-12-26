@@ -96,6 +96,7 @@ pub enum Page {
     Display,
     Sound,
     Battery,
+    Memory,
     Link,
     Passcode,
     Time,
@@ -125,7 +126,7 @@ pub enum Page {
 
 /// The pages a search looks through, in the reference's order (settings.js `PAGES`, then the
 /// pages handset.js adds: its own pages keep the place of the ones they replace).
-const PAGES: [Page; 22] = [
+const PAGES: [Page; 23] = [
     Page::Type,
     Page::Spacing,
     Page::Bluetooth,
@@ -141,6 +142,7 @@ const PAGES: [Page; 22] = [
     Page::Home,
     Page::Sound,
     Page::Battery,
+    Page::Memory,
     Page::Privacy,
     Page::Passcode,
     Page::Usb,
@@ -337,6 +339,7 @@ fn title(page: Page) -> &'static str {
         Page::Display => "Display",
         Page::Sound => "Sound and touch",
         Page::Battery => "Battery",
+        Page::Memory => "Memory",
         Page::Link => "Phone Link",
         Page::Passcode => "Passcode",
         Page::Time => "Date and time",
@@ -635,6 +638,7 @@ fn page(page: Page, st: &Status) -> Vec<Part> {
             let source = if st.charge.is_empty() || st.charge == "none" { "Battery".to_string() } else { st.charge.clone() };
             vec![rows(None, vec![info("Charge", &charge), info("Power source", &source)])]
         }
+        Page::Memory => memory_page(st),
         Page::Link => link(st),
         Page::Passcode => {
             let state = Row::new(if st.passcode { "On" } else { "Off" }).caption(if st.passcode { "Required at start and when waking" } else { "Anyone holding the phone can use it" });
@@ -821,6 +825,7 @@ fn root_rest(st: &Status) -> Vec<Part> {
             label: None,
             rows: vec![
                 nav("Battery", "battery", if st.battery >= 0 { format!("{}%", st.battery) } else { String::new() }, Act::Open(Page::Battery)),
+                nav("Memory", "box", String::new(), Act::Open(Page::Memory)),
                 nav("Phone Link", "link", pages::link_value(st), Act::Open(Page::Link)),
             ],
         },
@@ -1265,6 +1270,92 @@ fn privacy_page(st: &Status) -> Vec<Part> {
         .collect();
     out.push(Part::Note("An application asks the first time it needs one of these. Turned off, it may not use it; turned on again, it asks the next time it needs it."));
     out
+}
+
+/// Settings › Memory: app-pool usage, memory pressure, running apps sorted
+/// largest-first (multi-process apps grouped by owning app), and recently
+/// closed apps.
+fn memory_page(st: &Status) -> Vec<Part> {
+    use super::memory::{self, Pressure};
+    let Some(r) = &st.memory else {
+        return vec![Part::Note("Memory information is not available on this system.")];
+    };
+    let (value, unit) = r.used_figure();
+    let pool = memory::format_kib(r.pool_kib());
+    let free = memory::format_kib(r.free_kib);
+    let (pressure_lamp, pressure_tag) = match r.pressure {
+        Pressure::Normal => (Lamp::On, "normal pressure"),
+        Pressure::Low => (Lamp::Link, "low memory"),
+        Pressure::Critical => (Lamp::Fault, "critical memory"),
+    };
+    let caption = if studio::on() {
+        format!("used of {pool} \u{b7} {}", r.pressure.phrase())
+    } else {
+        format!("used of {pool} \u{b7} {free} free")
+    };
+    let readout = Part::Readout {
+        big: Big::Xl,
+        value,
+        muted: false,
+        unit,
+        caption,
+        bar: Some(r.used_share()),
+        tag: Some((pressure_lamp, pressure_tag)),
+    };
+    let running_count = if r.app_limit > 0 {
+        format!("{} / {}", r.running_procs, r.app_limit)
+    } else {
+        r.apps.len().to_string()
+    };
+    let summary = rows(
+        None,
+        vec![
+            info_row("Pressure", r.pressure.label()),
+            info_row("Free", &free),
+            info_row("Running", &running_count),
+        ],
+    );
+    let running_part = if r.apps.is_empty() {
+        Part::Quiet { label: "Running apps", line: "No running apps" }
+    } else {
+        let app_rows = r
+            .apps
+            .iter()
+            .map(|a| {
+                (
+                    Row::new(a.title.clone())
+                        .caption(a.caption())
+                        .value(memory::format_kib(a.total_kib())),
+                    Act::None,
+                )
+            })
+            .collect();
+        rows(Some("Running apps"), app_rows)
+    };
+    let closed_part = if r.closed.is_empty() {
+        Part::Quiet { label: "Recently closed", line: "No apps closed for memory" }
+    } else {
+        let closed_rows = r
+            .closed
+            .iter()
+            .map(|c| {
+                (
+                    Row::new(c.title.clone())
+                        .caption(c.caption())
+                        .value(format!("{} freed", memory::format_kib(c.kib))),
+                    Act::None,
+                )
+            })
+            .collect();
+        rows(Some("Recently closed"), closed_rows)
+    };
+    vec![
+        readout,
+        summary,
+        running_part,
+        closed_part,
+        Part::Note("Each app\u{2019}s total counts the pages and screen buffers its processes own. Shared libraries in the page cache and shared memory are counted in the pool total, not per app."),
+    ]
 }
 
 /// Every name a search can find, with the page it is on (`found()` in the reference).
@@ -1885,6 +1976,11 @@ impl Menu {
         self.stack.iter().any(|(p, _)| *p == Page::Privacy)
     }
 
+    /// Memory is open (in view or under the page in view): `/dev/violet/sys memory` is polled.
+    pub fn on_memory(&self) -> bool {
+        self.stack.iter().any(|(p, _)| *p == Page::Memory)
+    }
+
     /// A search on the first page that found nothing: the list offers the agent, and a key at
     /// the foot says it too (Settings has no key of its own there).
     fn adding(&self, st: &Status) -> bool {
@@ -2402,7 +2498,7 @@ impl Menu {
                         f.label(cv, body, unit, vx + f.width(style, value) + space::S2, unit_top, g.ink_3);
                     }
                     let mut yy = y + style.line + space::S4;
-                    f.label(cv, parts::caption_style(), &caption.to_lowercase(), vx, yy, g.ink_2);
+                    f.label(cv, parts::caption_style(), caption, vx, yy, g.ink_2);
                     yy += parts::caption_style().line;
                     let wide = FULL - 2.0 * layout::PAD;
                     if let Some(share) = bar {
@@ -2413,6 +2509,7 @@ impl Menu {
                         cv.set_clip(c.intersect(fp::bounds(vx, yy, wide * share.clamp(0.0, 1.0), BAR)));
                         fp::inner(cv, trough, fp::b().level);
                         cv.set_clip(c);
+                        yy += BAR;
                     }
                     if let Some((lamp, word)) = tag {
                         yy += space::S12;
@@ -3050,12 +3147,14 @@ impl Menu {
                 match page {
                     Page::Time => println!("settings: Time"),
                     Page::Apps => println!("settings: AgentApps"),
+                    Page::Memory => println!("settings: Memory"),
                     _ => {}
                 }
-                // (the connection test runs when its page opens; Privacy reads who was allowed what)
+                // (the connection test runs when its page opens; Privacy reads who was allowed what;
+                // Memory reads the runtime's pool and per-app memory report)
                 match page {
                     Page::NetTest => Some(Action::NetTest),
-                    Page::Privacy => Some(Action::App),
+                    Page::Privacy | Page::Memory => Some(Action::App),
                     _ => None,
                 }
             }
@@ -4539,15 +4638,86 @@ mod tests {
         let st = Status::default();
         let mut menu = Menu::new();
         assert!(parts::back_hit(100.0 / fp::SCALE, 113.0 / fp::SCALE));
-        assert!(matches!(menu.hit(&st, 180.0, 388.0 / fp::SCALE), Some((_, _, Act::System(Section::Wifi)))));
-        assert!(matches!(menu.hit(&st, 180.0, 1014.0 / fp::SCALE), Some((_, _, Act::Open(Page::Apps)))));
+        assert!(matches!(menu.hit(&st, 180.0, 400.0 / fp::SCALE), Some((_, _, Act::System(Section::Wifi)))));
+        assert!(matches!(menu.hit(&st, 180.0, 512.0 / fp::SCALE), Some((_, _, Act::System(Section::Bluetooth)))));
+        assert!(matches!(menu.hit(&st, 180.0, 1008.0 / fp::SCALE), Some((_, _, Act::Open(Page::Apps)))));
         let (_, max_root) = menu.range(&st);
-        menu.stack.last_mut().unwrap().1 = max_root;
-        assert!(matches!(menu.hit(&st, 180.0, (2166.0 - 1068.0) / fp::SCALE), Some((_, _, Act::Open(Page::Time)))));
+        // home_grid.py scrolls down by 2 * (1200 - 590 - 20) = 1180 scanout px (clamped at max_root).
+        assert!(max_root * fp::SCALE >= 1180.0, "max_root={} scanout px", max_root * fp::SCALE);
+        menu.stack.last_mut().unwrap().1 = 1180.0 / fp::SCALE;
+        assert!(matches!(menu.hit(&st, 180.0, (1888.0 - 1180.0) / fp::SCALE), Some((_, _, Act::Open(Page::Memory)))));
+        assert!(matches!(menu.hit(&st, 180.0, (2000.0 - 1180.0) / fp::SCALE), Some((_, _, Act::Open(Page::Link)))));
+        assert!(matches!(menu.hit(&st, 180.0, (2160.0 - 1180.0) / fp::SCALE), Some((_, _, Act::Open(Page::Passcode)))));
+        assert!(matches!(menu.hit(&st, 180.0, (2272.0 - 1180.0) / fp::SCALE), Some((_, _, Act::Open(Page::Time)))));
+        assert!(matches!(menu.hit(&st, 180.0, (2432.0 - 1180.0) / fp::SCALE), Some((_, _, Act::System(Section::Updates)))));
         menu.open("time");
         let (_, max_time) = menu.range(&st);
         menu.stack.last_mut().unwrap().1 = max_time;
         assert!(matches!(menu.hit(&st, 180.0, 1122.0 / fp::SCALE), Some((_, _, Act::City(16)))));
+    }
+
+    #[test]
+    fn memory_row_and_page_work_in_classic_and_studio() {
+        use super::super::memory;
+        let _held = look::hold_worn();
+        for studio in [false, true] {
+            if studio {
+                studio_worn();
+            } else {
+                look::wear(Settings::default());
+            }
+            let mut st = Status::default();
+            // Root has a Memory row right after Battery and search finds it.
+            let root = page(Page::Root, &st);
+            let group = root
+                .iter()
+                .find(|p| matches!(p, Part::Rows { .. }) && row_labels(p).iter().any(|l| l == "Battery"))
+                .expect("Battery group");
+            assert_eq!(row_labels(group), ["Battery", "Memory", "Phone Link"]);
+            assert!(names(&st).contains(&("Memory".into(), Page::Memory)));
+
+            // Without a report yet, the page explains clearly.
+            assert!(matches!(page(Page::Memory, &st).as_slice(), [Part::Note(_)]));
+
+            // Opening Memory from the root triggers a refresh (`Action::App`).
+            let mut menu = Menu::new();
+            let (_, most) = menu.range(&st);
+            let (top, bottom) = menu.window(&st);
+            let y = (0..=4)
+                .find_map(|step| {
+                    menu.stack.last_mut().unwrap().1 = most * step as f32 / 4.0;
+                    (0..((bottom - top) as i32))
+                        .map(|d| top + d as f32)
+                        .find(|&y| matches!(menu.hit(&st, 180.0, y), Some((_, _, Act::Open(Page::Memory)))))
+                })
+                .expect("Memory row hit");
+            assert_eq!(touch_at(&mut menu, &st, violet::device::TOUCH_DOWN, 180.0, y), None);
+            assert_eq!(touch_at(&mut menu, &st, violet::device::TOUCH_UP, 180.0, y), Some(Action::App));
+            assert_eq!(menu.page(), Page::Memory);
+            assert!(menu.on_memory());
+
+            // With sample data populated: readout, summary, grouped running apps (largest first),
+            // recently closed apps (newest first), and renders cleanly.
+            st.memory = Some(memory::sample(&st.installed));
+            let parts = page(Page::Memory, &st);
+            assert!(matches!(&parts[0], Part::Readout { unit: "MiB", bar: Some(_), .. }));
+            assert_eq!(row_labels(&parts[1]), ["Pressure", "Free", "Running"]);
+            assert_eq!(row_value(&parts, "Pressure").as_deref(), Some("Normal"));
+            assert_eq!(row_labels(&parts[2]), ["Ladybird", "Settings", "Home", "Music", "Notes"]);
+            assert_eq!(row_labels(&parts[3]), ["Maps", "Pixels"]);
+            let mut cv = Canvas::new(violet::W, violet::H);
+            menu.draw(&mut cv, &st, &Fonts::faceplate());
+
+            // Empty closing history shows a calm quiet section instead of an empty plate.
+            let mut quiet_report = memory::sample(&st.installed);
+            quiet_report.closed.clear();
+            quiet_report.pressure = memory::Pressure::Critical;
+            st.memory = Some(quiet_report);
+            let parts = page(Page::Memory, &st);
+            assert_eq!(row_value(&parts, "Pressure").as_deref(), Some("Critical"));
+            assert!(matches!(&parts[3], Part::Quiet { label: "Recently closed", .. }));
+            menu.draw(&mut cv, &st, &Fonts::faceplate());
+        }
     }
 
     #[test]

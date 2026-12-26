@@ -4,6 +4,7 @@
 //! is a page of the Faceplate menu (faceplate.rs).
 mod bluetooth;
 mod fingerprint;
+mod memory;
 mod pages;
 mod faceplate;
 mod wifi;
@@ -188,6 +189,10 @@ impl App {
         // Privacy open: every application's answers (runtime/open/manifest.rs `consents`)
         if self.menu.on_privacy() {
             self.status.consents = pages::parse_consents(&violet::sys("consents"), &self.status.installed);
+        }
+        // Memory open: pool usage, per-app memory, pressure and recent closings
+        if self.menu.on_memory() {
+            self.status.memory = memory::read(&self.status.installed);
         }
     }
 
@@ -1030,7 +1035,7 @@ fn main() {
             if app.fp.exit {
                 app.go(Section::Menu);
             }
-        } else if last_poll.elapsed() >= Duration::from_secs(if app.menu.on_link() { 1 } else { 3 }) {
+        } else if last_poll.elapsed() >= Duration::from_secs(if app.menu.on_link() || app.menu.on_memory() { 1 } else { 3 }) {
             last_poll = Instant::now();
             let before = app.status.clone();
             app.refresh();
@@ -1229,6 +1234,23 @@ mod swipe_back {
         let mut lp2 = Lp::new(&app2);
         assert!(!app2.can_go_back(), "the first page of Settings has nothing under it");
         assert_eq!(lp2.touch(&mut app2, &fonts, TOUCH_DOWN, 24, 800, 0), Touched::App(true));
+    }
+
+    #[test]
+    fn memory_report_refreshes_only_while_memory_page_is_open() {
+        let mut app = app();
+        app.refresh();
+        assert!(!app.menu.on_memory());
+        assert!(app.status.memory.is_none(), "root page must not poll memory");
+        app.menu.open("memory");
+        assert!(app.menu.on_memory());
+        app.refresh();
+        let report = app.status.memory.as_ref().expect("sample memory report while open");
+        assert!(!report.apps.is_empty());
+        app.menu.back();
+        assert!(!app.menu.on_memory());
+        app.refresh();
+        assert!(app.status.memory.is_none(), "leaving Memory stops polling memory");
     }
 }
 

@@ -3344,10 +3344,11 @@ impl Runtime {
         p
     }
 
-    /// `memory`: the pool, the heap, the app limit and each app's pages,
-    /// screen surface, page tables and state, then pressure and closings (KiB).
-    /// `only`: an app without the system capability sees its own entry and
-    /// the pressure, not which other apps run, their states or closings.
+    /// `memory`: the pool, the heap, the app limit and each process's pages,
+    /// screen surface, page tables, state and owning app, then pressure and
+    /// closings (KiB). `only`: an app without the system capability sees its
+    /// own entry and the pressure, not which other apps run, their states or
+    /// closings.
     pub fn lifecycle_report(&self, only: Option<usize>) -> String {
         let (_, heap_free) = heap::HEAP.stats();
         let running = self.apps.iter().flatten().count();
@@ -3360,7 +3361,7 @@ impl Runtime {
             let Some(a) = a.as_ref().filter(|_| only.map_or(true, |o| o == i)) else { continue };
             let (pages, tables) = a.space.usage();
             let surface = a.surface.as_ref().map_or(0, |s| s.pages.len());
-            out += &alloc::format!(" {}={}+{}(t{},{})", lifecycle::clean(&a.name), pages * sys::PAGE_KIB, surface * sys::PAGE_KIB, tables, a.life.state.name());
+            lifecycle::write_proc(&mut out, &a.name, pages * sys::PAGE_KIB, surface * sys::PAGE_KIB, tables, a.life.state, &a.owner);
         }
         match only {
             None => self.life.report(&mut out),

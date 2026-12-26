@@ -265,6 +265,34 @@ pub fn clean(name: &str) -> String {
     name.chars().take(32).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect()
 }
 
+/// Append one running process's entry to a `memory` report:
+/// ` name=pages+surface(tN,state,owner)` (KiB). Keeping `owner` at the end of
+/// the parenthesized tuple preserves the existing field order while letting
+/// callers group multi-process apps (such as a browser and its helper
+/// processes) under their owning app.
+pub fn write_proc(
+    out: &mut String,
+    name: &str,
+    pages_kib: usize,
+    surface_kib: usize,
+    tables: usize,
+    state: State,
+    owner: &str,
+) {
+    use core::fmt::Write;
+    let owner = if owner.is_empty() { name } else { owner };
+    let _ = write!(
+        out,
+        " {}={}+{}(t{},{},{})",
+        clean(name),
+        pages_kib,
+        surface_kib,
+        tables,
+        state.name(),
+        clean(owner),
+    );
+}
+
 /// How many apps may run at once: the table's `capacity`, the kernel-memory
 /// `slices` carved at boot, and what the pool holds: the launch reserve for
 /// the app in front plus `per_app` pages for each one behind it.
@@ -558,6 +586,14 @@ mod tests {
         assert_eq!(clean("music"), "music");
         assert_eq!(clean("a b=1:x,y"), "a_b_1_x_y");
         assert_eq!(clean(&"x".repeat(100)).len(), 32);
+        let mut proc_out = String::new();
+        write_proc(&mut proc_out, "WebContent", 48128, 0, 40, State::Visible, "ladybird");
+        write_proc(&mut proc_out, "evil a=1)", 64, 16, 2, State::Cached, "bad,owner=2)");
+        write_proc(&mut proc_out, "solo", 128, 0, 3, State::Foreground, "");
+        assert_eq!(
+            proc_out,
+            " WebContent=48128+0(t40,visible,ladybird) evil_a_1_=64+16(t2,cached,bad_owner_2_) solo=128+0(t3,fg,solo)"
+        );
         let mut b = Book::default();
         b.note(Closed { name: alloc::format!("evil cache=1 x"), reason: "low memory", kib: 1, at_s: 0 });
         let mut out = String::new();
