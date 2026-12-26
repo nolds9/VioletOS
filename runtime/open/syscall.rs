@@ -1015,12 +1015,18 @@ impl Runtime {
             }
             397 => Done(ENOSYS), // statx: C libraries fall back to fstatat64
             266 | 267 => {
-                // statfs64: report a small in-memory file system.
-                let mut b = [0u8; 84];
-                b[..4].copy_from_slice(&0x01021994u32.to_le_bytes());
-                b[4..8].copy_from_slice(&4096u32.to_le_bytes());
-                self.wr(i, v[2], &b);
-                Done(0)
+                // statfs64(path), fstatfs64(fd).
+                let p = if n == 266 {
+                    let p = match self.at(i, AT_FDCWD, v[0]) { Ok(p) => p, Err(e) => return Done(e) };
+                    if let Err(e) = self.path_allowed(i, &p, false) { return Done(e); } // policy (manifest.rs)
+                    p
+                } else {
+                    let Some(f) = self.file(i, a[0] as i32) else { return Done(EBADF) };
+                    let f = f.borrow();
+                    match &f.kind { Kind::File { path } | Kind::Dir { path, .. } => path.clone(), _ => String::new() }
+                };
+                let room = match self.space_for(i, &p) { Ok(s) => s, Err(e) => return Done(e) };
+                Done(if self.wr(i, v[2], &fs::statfs64(room)) { 0 } else { EFAULT })
             }
             33 | 334 | 439 => {
                 let (dirfd, ptr) = if n == 33 { (AT_FDCWD, v[0]) } else { (a[0] as i32, v[1]) };
@@ -2576,6 +2582,20 @@ impl Runtime {
             Some(st) => self.put_stat(i, st, buf),
             None => ENOENT,
         }
+    }
+    /// The room where `path` is, for app `i`: under /data what its quota and
+    /// the volume still let it store (services/files `STATFS`). Not known in
+    /// memory, nor on AArch32, whose /data is held there.
+    #[cfg(target_arch = "aarch64")]
+    fn space_for(&mut self, i: usize, path: &str) -> Result<fs::Space, i32> {
+        if path != super::data::DIR && !path.starts_with("/data/") {
+            return Ok(fs::Space::default());
+        }
+        super::data::statfs(&self.who(i, path))
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    fn space_for(&mut self, _i: usize, _path: &str) -> Result<fs::Space, i32> {
+        Ok(fs::Space::default())
     }
     fn fstat(&mut self, i: usize, fd: i32, buf: Va) -> i32 {
         let Some(f) = self.file(i, fd) else { return EBADF };

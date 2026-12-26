@@ -51,6 +51,7 @@ A fault in the bridge (a panic is `udf`) restarts it alone: the supervisor start
 | `FSYNC`, `ANSWER` | An app's `fsync`, `fdatasync` or `sync`: its answer now, or an id to ask about each pass. |
 | `STAT`, `READ`, `CREATE`, `WRITE`, `REPLACE`, `RESIZE`, `MKDIR`, `UNLINK`, `RENAME`, `LIST` | The system calls' work on a file or folder under `/data` (fileops.rs), for the app named. At most 56 KiB of data a request; the Open Runtime sends larger reads and writes in pieces. |
 | `OPEN`, `HREAD`, `HWRITE`, `HRESIZE`, `HSTAT`, `HCLOSE` | An app's open file by Storage's handle. `OPEN` answers "held here" for a system name, which the requests by path serve. |
+| `STATFS` | What the app may still store (`statfs` and `fstatfs` of anything under `/data`): Storage's count of its quota and of the volume above the system's reserve. Zeros with no data volume. |
 | `HSEND`, `HTAKE` | One piece of a read or write by handle that neither the bridge nor the Open Runtime waits for; one at a time. |
 | `STORED` | Whether Storage holds exactly these bytes for one of the runtime's own small files (the Shield's saved mode). |
 | `RELAY` | One of the Open Runtime's remaining requests to Storage's filesystem server, copied through: `UNLOCK` (the volume key at boot), `DISK_INFO`, `APPS_SEAL` and `APPS_CHECK` (the app store's tag), with no path and no app named. Anything else is `EINVAL`. |

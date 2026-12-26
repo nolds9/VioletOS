@@ -172,7 +172,7 @@ impl Server {
                     None => answer(Ok(0)),
                 }
             }
-            STAT | READ | CREATE | WRITE | REPLACE | RESIZE | MKDIR | UNLINK | RENAME | LIST | STORED | FSYNC | OPEN => self.file(m, win),
+            STAT | READ | CREATE | WRITE | REPLACE | RESIZE | MKDIR | UNLINK | RENAME | LIST | STORED | FSYNC | OPEN | STATFS => self.file(m, win),
             HREAD | HWRITE | HRESIZE | HSTAT | HCLOSE => self.by_handle(m, win),
             HSEND if self.owed && super::data::busy() => answer(Ok(0)),
             HSEND => {
@@ -240,12 +240,15 @@ impl Server {
         }) else {
             return answer(Err(EINVAL));
         };
-        let write = !matches!(m.op, STAT | READ | LIST | FSYNC) && (m.op != OPEN || m.value & (OPEN_MAKE | OPEN_EMPTY | OPEN_WRITE) != 0);
+        let write = !matches!(m.op, STAT | READ | LIST | FSYNC | STATFS) && (m.op != OPEN || m.value & (OPEN_MAKE | OPEN_EMPTY | OPEN_WRITE) != 0);
         let check = if m.op == FSYNC && path.is_empty() { Ok(()) } else { allowed(&a, &path, write) };
         if let Err(e) = check.and_then(|()| if m.op == RENAME { allowed(&a, &to, true) } else { Ok(()) }) {
             return answer(Err(e));
         }
         let runtime = a.owner.is_empty();
+        if m.op == STATFS {
+            return self.space(&a);
+        }
         // An app's files are Storage's to hold, not this process's: only
         // the system's own names (and everything, with no data volume) are
         // in `fs` here.
@@ -371,6 +374,21 @@ impl Server {
                 }
             }
             _ => answer(Err(EINVAL)),
+        }
+    }
+
+    /// What the app may still store. Storage counts it for `who`; an owner
+    /// it is told nothing of (`who_of`) is found by its name's path.
+    fn space(&mut self, a: &Asker) -> Message {
+        if !super::data::kept() {
+            return with_words(answer(Ok(0)), &[0; 4]);
+        }
+        let mut out = [0u8; 32];
+        let (who, _) = who_of(a, "");
+        match super::data::direct(&mut self.fs, vfs::STATFS, 0, 0, 0, 0, a.owner.as_bytes(), b"", who.as_bytes(), &[], &mut out) {
+            Ok((_, 32)) => with_words(answer(Ok(0)), &[word_of(&out, 0), word_of(&out, 4), word_of(&out, 8), word_of(&out, 12)]),
+            Ok(_) => answer(Err(EIO)),
+            Err(e) => answer(Err(e)),
         }
     }
 

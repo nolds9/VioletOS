@@ -591,6 +591,28 @@ fn slash_join(a: &str, b: &str) -> String {
     s
 }
 
+/// The room in a file system for the app that asks: 4 KiB blocks, files.
+/// All zeros is "not known" (the in-memory file systems).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Space {
+    pub blocks: u32,
+    pub free: u32,
+    pub files: u32,
+    pub files_free: u32,
+}
+/// `struct statfs64` (84 bytes) saying so. What the app may use is both
+/// `f_bfree` and `f_bavail`: programs read either.
+pub fn statfs64(s: Space) -> [u8; 84] {
+    let mut b = [0u8; 84];
+    for (at, v) in [(0, 0x01021994), (4, 4096), (56, 255), (60, 4096)] {
+        b[at..at + 4].copy_from_slice(&u32::to_le_bytes(v));
+    }
+    for (at, v) in [(8, s.blocks), (16, s.free), (24, s.free), (32, s.files), (40, s.files_free)] {
+        b[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
+    }
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

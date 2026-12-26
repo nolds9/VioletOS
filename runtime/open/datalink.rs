@@ -445,6 +445,12 @@ pub fn replace(who: &Who, path: &str, bytes: &[u8], now: u32) -> Result<(), i32>
 pub fn resize(who: &Who, path: &str, len: u64, now: u32) -> Result<(), i32> {
     result(&about(RESIZE, who, path, "", &[], 0, &[lo(len), hi(len), now])).map(|_| ())
 }
+/// What the app may still store in /data, for statfs().
+pub fn statfs(who: &Who) -> Result<super::fs::Space, i32> {
+    let r = about(STATFS, who, DIR, "", &[], 0, &[]);
+    result(&r)?;
+    Ok(super::fs::Space { blocks: word(&r, 0), free: word(&r, 1), files: word(&r, 2), files_free: word(&r, 3) })
+}
 pub fn mkdir(who: &Who, path: &str) -> Result<(), i32> {
     result(&about(MKDIR, who, path, "", &[], 0, &[])).map(|_| ())
 }

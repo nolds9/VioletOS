@@ -413,6 +413,58 @@ fn check_quota(extra_blocks: usize) {
     assert_eq!(rt.fs.read_at_as(&me, path, 0, 20), Some(vec![3; 11]));
 }
 
+/// statfs() of /data says what the app itself may still store: it goes down
+/// as the app writes, says nothing of another app's use, is what a write
+/// then finds, and comes back when the app removes its files.
+#[test]
+fn statfs_says_what_the_app_may_still_store() {
+    use crate::filebridge::fs::{statfs64, Space};
+    // A disk of 1 GiB, as the Mac's Preview has.
+    let (mut rt, b) = fb::phone_with(2048 * 1024, vec![notes(), weather(), settings()]);
+    let (me, other) = (rt.who(0, "/data"), rt.who(1, "/data"));
+    let start = fb::data::statfs(&me).unwrap();
+    assert!(start.free > 0 && start.free < start.blocks / 3, "a quarter of the volume: {start:?}");
+    assert!(start.files_free > 0 && start.files_free < start.files);
+    assert_eq!(rt.fs.mkdir_as(&me, "/data/notes.d"), Ok(()));
+    let path = "/data/notes.d/book.part";
+    let bits = proto::OPEN_READ | proto::OPEN_WRITE | proto::OPEN_MAKE;
+    let Ok(fb::data::Opened::Stored(h, _)) = fb::data::open(&me, path, bits, 1) else { panic!("open") };
+    let w = fb::data::hwrite(h, 0, false, &vec![7; 1 << 20], 1).unwrap();
+    assert_eq!(w.count, 1 << 20);
+    let after = fb::data::statfs(&me).unwrap();
+    assert!((256..264).contains(&(start.free - after.free)), "{start:?} {after:?}");
+    assert_eq!(start.files_free - after.files_free, 2, "the folder and the file");
+    assert_eq!(fb::data::statfs(&other).unwrap(), start, "another app's quota is its own");
+    // Write what it says there is room for: all but the pointer blocks fits,
+    // then nothing does.
+    let mut end = w.end;
+    let error = loop {
+        match fb::data::hwrite(h, end, false, &vec![9; 1 << 20], 2) {
+            Ok(w) => end = w.end,
+            Err(e) => break e,
+        }
+    };
+    let (said, fitted) = (after.free as u64 * 4096, end - w.end);
+    assert_eq!(error, -122);
+    assert!(fitted <= said && said - fitted < said / 100, "said {said}, took {fitted}");
+    // (The last block may be one that would need a pointer block beside it.)
+    assert!(fb::data::statfs(&me).unwrap().free <= 1);
+    fb::data::hclose(h);
+    assert_eq!(rt.fs.unlink_as(&me, path, false), Ok(()));
+    assert_eq!(rt.fs.unlink_as(&me, "/data/notes.d", true), Ok(()));
+    assert_eq!(fb::data::statfs(&me).unwrap(), start, "removed: the room is back");
+    // A bridge that faulted answers EIO once, then as before.
+    b.borrow_mut().fault_next = true;
+    assert_eq!(fb::data::statfs(&me), Err(proto::EIO));
+    assert_eq!(fb::data::statfs(&me).unwrap(), start);
+    // As a program reads it: struct statfs64.
+    let s = statfs64(Space { blocks: 5, free: 4, files: 3, files_free: 2 });
+    let wide = |at: usize| u64::from_le_bytes(s[at..at + 8].try_into().unwrap());
+    let word = |at: usize| u32::from_le_bytes(s[at..at + 4].try_into().unwrap());
+    assert_eq!([8, 16, 24, 32, 40].map(wide), [5, 4, 4, 3, 2]);
+    assert_eq!([4, 56, 60].map(word), [4096, 255, 4096]);
+}
+
 /// An app's files are on the volume and nowhere else: the bridge holds
 /// none of their bytes, at any size, before a commit or after it.
 #[test]

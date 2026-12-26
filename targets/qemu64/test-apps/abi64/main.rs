@@ -75,6 +75,22 @@ unsafe fn sel4(call: isize, cptr: usize, info: usize) -> usize {
     badge
 }
 
+/// statfs() or fstatfs(): the blocks in all and those the app may use.
+fn room(path: &std::ffi::CStr, fd: Option<i32>) -> (u64, u64) {
+    extern "C" {
+        fn statfs(path: *const core::ffi::c_char, buf: *mut u64) -> i32;
+        fn fstatfs(fd: i32, buf: *mut u64) -> i32;
+    }
+    // struct statfs, 120 bytes: f_type, f_bsize, f_blocks, f_bfree, f_bavail.
+    let mut s = [0u64; 16];
+    let r = match fd {
+        Some(fd) => unsafe { fstatfs(fd, s.as_mut_ptr()) },
+        None => unsafe { statfs(path.as_ptr(), s.as_mut_ptr()) },
+    };
+    assert_eq!((r, s[1]), (0, 4096));
+    (s[2], s[4])
+}
+
 /// Exercise the real Linux dispatch, including the bridge's 56 KiB windows.
 fn file_progress() -> std::io::Result<()> {
     use std::fs::{self, File, OpenOptions};
@@ -111,6 +127,10 @@ fn file_progress() -> std::io::Result<()> {
     assert_eq!(f.stream_position()?, 0);
     let mut last = [0];
     assert_eq!(f.read_at(&mut last, limit)?, 1);
+    // statfs says what the app may still store, by a path and by a file.
+    let (total, before) = room(c"/data", None);
+    assert!(before > 0 && before < total, "{before} of {total} blocks");
+    assert_eq!(room(c"", Some(f.as_raw_fd())), (total, before));
     assert_eq!(last, [7]);
     f.set_len(80 * 1024)?;
     f.write_at(b"old", 0)?;

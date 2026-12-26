@@ -131,3 +131,17 @@ impl Journal {
         map.get(key).map(|v| v == "1" || v == "true").unwrap_or(default)
     }
 }
+
+/// Bytes this app may still store in `/data`: what its quota leaves or what
+/// the phone has free, whichever is less. Ask before a large download, and
+/// still handle a failed `write` (`EDQUOT`, `ENOSPC`): other apps write too.
+/// None if the system does not say (an older VioletOS, a 32-bit phone).
+pub fn free_bytes() -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::CString::new(Journal::data_dir().as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { core::mem::zeroed() };
+    if unsafe { libc::statvfs(dir.as_ptr(), &mut s) } != 0 || s.f_blocks == 0 {
+        return None;
+    }
+    Some(s.f_bavail as u64 * s.f_frsize as u64)
+}
